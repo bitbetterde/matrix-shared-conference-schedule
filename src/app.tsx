@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
 import { Avatar, DayGrid, FriendChips, durationLabel, timeFormatter, type Filter, type Friend } from './grid';
 import { MatrixClient, loginWithToken, type Session } from './matrix';
+import type { ShareClient } from './share-client';
+import { WidgetClient, widgetParams } from './widget-client';
 import { MatrixPanel, SSO_PENDING_KEY } from './matrix-panel';
 import { DEFAULT_SCHEDULE_URL, allowedScheduleUrl, cachedSchedule, fetchSchedule, type Schedule, type Talk } from './schedule';
 
@@ -31,8 +33,19 @@ function pickDay(schedule: Schedule): number {
   return i >= 0 ? i : 0;
 }
 
+// Set when the app runs embedded in a Matrix client; created once, outside of rendering.
+const widgetInfo = widgetParams();
+const widgetClient = widgetInfo ? new WidgetClient(widgetInfo) : null;
+// The host starts talking to the widget as soon as the iframe has loaded, so listen right away.
+widgetClient?.start();
+
+function initialScheduleUrl(): string {
+  const fromUrl = new URLSearchParams(location.search).get('schedule');
+  return fromUrl && allowedScheduleUrl(fromUrl) ? fromUrl : DEFAULT_SCHEDULE_URL;
+}
+
 export function App() {
-  const [scheduleUrl, setScheduleUrl] = useState(DEFAULT_SCHEDULE_URL);
+  const [scheduleUrl, setScheduleUrl] = useState(initialScheduleUrl);
   const [schedule, setSchedule] = useState<Schedule | null>(null);
   const [loadError, setLoadError] = useState('');
   const [dayIndex, setDayIndex] = useState(0);
@@ -41,9 +54,10 @@ export function App() {
   const [panelOpen, setPanelOpen] = useState(false);
   const [syncError, setSyncError] = useState('');
 
-  const [session, setSession] = useState<Session | null>(loadSession);
-  const client = useMemo(() => (session ? new MatrixClient(session) : null), [session]);
-  const [activeRoomId, setActiveRoomId] = useState<string | null>(localStorage.getItem('activeRoom'));
+  const [session, setSession] = useState<Session | null>(() => (widgetClient ? null : loadSession()));
+  const matrixClient = useMemo(() => (session ? new MatrixClient(session) : null), [session]);
+  const client: ShareClient | null = widgetClient ?? matrixClient;
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(widgetClient ? widgetClient.roomId : localStorage.getItem('activeRoom'));
   const [, rerender] = useReducer((n: number) => n + 1, 0);
 
   const [favs, setFavs] = useState<Set<string>>(new Set());
@@ -146,7 +160,7 @@ export function App() {
 
   // First contact with a room: combine local and shared picks, then keep following the room.
   useEffect(() => {
-    if (!client || !room || !scheduleReady) return;
+    if (!client || !client.synced || !room || !scheduleReady) return;
     if (room.scheduleUrl && room.scheduleUrl !== scheduleUrl) return;
     const key = `${room.id}|${scheduleReady.acronym}`;
     if (mergedFor.current === key) return;
@@ -200,10 +214,12 @@ export function App() {
       <header class="top">
         <div class="title">
           <h1>{scheduleReady?.title ?? 'Shared conference schedule'}</h1>
-          <button class={`connection${room ? ' on' : ''}`} onClick={() => setPanelOpen(true)}>
-            <span class="dot" />
-            {connection}
-          </button>
+          {!widgetClient && (
+            <button class={`connection${room ? ' on' : ''}`} onClick={() => setPanelOpen(true)}>
+              <span class="dot" />
+              {connection}
+            </button>
+          )}
         </div>
         {scheduleReady && (
           <nav class="bar">
@@ -240,7 +256,7 @@ export function App() {
           </div>
         )}
         {room && client && !client.canSendSelection(room) && <p class="notice">You can see picks in this room, but its permissions do not let you share yours.</p>}
-        {(syncError || loadError) && <p class="notice error">{syncError || loadError}</p>}
+        {(syncError || loadError || widgetClient?.error) && <p class="notice error">{syncError || loadError || widgetClient?.error}</p>}
       </header>
 
       <main>
@@ -263,12 +279,12 @@ export function App() {
 
       {panelOpen && (
         <MatrixPanel
-          client={client}
+          client={matrixClient}
           activeRoomId={activeRoomId}
           scheduleUrl={scheduleUrl}
           onLogin={login}
           onLogout={() => {
-            void client?.logout();
+            void matrixClient?.logout();
             forgetSession();
           }}
           onSelectRoom={selectRoom}

@@ -16,6 +16,28 @@ To try it without a real Matrix account, start the mock, click "Connect to Matri
 "40C3 crew" with three friends (one of them changes a pick every 15 seconds) and a room
 "Flat share" that you can enable yourself.
 
+## Use as a widget in Element
+
+The same app runs as a room widget. It then needs no login: Element reads and writes the room
+state for it, after each user approved the requested permissions once.
+
+1. Set the room up with the standalone app ("Create a group room" or "Use an existing room").
+   This is what allows every member to publish picks.
+2. Add the widget, either with "Add as a widget to this room" in the standalone app, or in Element:
+
+   ```
+   /addwidget https://<where-the-app-is-hosted>/?matrix_user_id=$matrix_user_id&matrix_room_id=$matrix_room_id
+   ```
+
+`matrix_user_id` is required; `schedule=<url>` is optional and used when the room has no config
+event. The widget asks to send its user's own selection event, to receive selection, config and
+member events, and to download media (for avatars; optional).
+
+To test without Element, run `npm run mock` and `npm run dev`, then open
+`http://localhost:5173/widget-host.html`. That page embeds the app as a widget using the host side
+of `matrix-widget-api`, the library Element uses. Options: `?user=<name>`, `?room=<room name>`,
+`?deny=<part of a capability>`, `?nouser`.
+
 ## How it stores data
 
 - `de.bitbetter.conference_schedule.config` (state key empty): `{ "schedule_url": "…" }`.
@@ -40,6 +62,9 @@ State events are not end-to-end encrypted: homeserver admins of the room's membe
 
 - `src/schedule.ts` – load and parse the schedule
 - `src/matrix.ts` – minimal Matrix client (login, filtered `/sync`, state events)
+- `src/widget-client.ts` – the same job through the widget API when embedded
+- `src/share-client.ts` – the interface both implement
+- `widget-host.html`, `src/dev/widget-host.ts` – development stand-in for Element
 - `src/app.tsx`, `src/grid.tsx`, `src/matrix-panel.tsx` – UI (Preact)
 - `mock/server.mjs` – fake homeserver for development
 

@@ -107,6 +107,7 @@ function Rooms({ client, activeRoomId, scheduleUrl, onLogout, onSelectRoom }: Pr
   const [enableId, setEnableId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [widgetAdded, setWidgetAdded] = useState('');
 
   const byLabel = (a: Room, b: Room) => client.roomLabel(a).localeCompare(client.roomLabel(b));
   const enabled = [...client.rooms.values()].filter((r) => r.scheduleUrl).sort(byLabel);
@@ -169,6 +170,23 @@ function Rooms({ client, activeRoomId, scheduleUrl, onLogout, onSelectRoom }: Pr
           </li>
         )}
       </ul>
+
+      {activeRoomId && client.rooms.has(activeRoomId) && (
+        <p>
+          <button
+            disabled={busy || widgetAdded === activeRoomId}
+            onClick={() =>
+              void run(async () => {
+                await client.addWidget(activeRoomId, location.origin + location.pathname);
+                setWidgetAdded(activeRoomId);
+              })
+            }
+          >
+            {widgetAdded === activeRoomId ? 'Added to the room' : 'Add as a widget to this room'}
+          </button>{' '}
+          <span class="hint">Lets members open the schedule inside Element. Needs admin rights in the room.</span>
+        </p>
+      )}
 
       <h3>Create a group room</h3>
       <form

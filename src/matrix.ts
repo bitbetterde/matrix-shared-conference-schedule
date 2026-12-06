@@ -1,6 +1,8 @@
 // Minimal Matrix client-server API client: login, a filtered /sync loop and state events.
 // No E2EE is needed because selections are stored as (unencrypted) room state.
 
+import { consumeEcho, normaliseSelection, parseFavorites, type ShareClient } from './share-client';
+
 export const SELECTION_TYPE = 'de.bitbetter.conference_schedule.selection';
 export const CONFIG_TYPE = 'de.bitbetter.conference_schedule.config';
 
@@ -145,9 +147,10 @@ export function ssoRedirectUrl(baseUrl: string, returnTo: string): string {
   return `${baseUrl}/_matrix/client/v3/login/sso/redirect?redirectUrl=${encodeURIComponent(returnTo)}`;
 }
 
-const normalise = (favorites: string[]) => JSON.stringify([...new Set(favorites)].sort());
+const WIDGET_TYPE = 'im.vector.modular.widgets';
+const WIDGET_ID = 'conference_schedule';
 
-export class MatrixClient {
+export class MatrixClient implements ShareClient {
   /** Rooms that are set up for sharing picks. Only these are synced. */
   rooms = new Map<string, Room>();
   synced = false;
@@ -421,15 +424,12 @@ export class MatrixClient {
       case SELECTION_TYPE: {
         // Only trust selections that users wrote under their own id.
         if (ev.state_key !== ev.sender) break;
-        const favorites: string[] = Array.isArray(c.favorites) ? c.favorites.filter((g: unknown) => typeof g === 'string') : [];
+        const favorites = parseFavorites(c);
         room.selections.set(ev.state_key, favorites);
         if (ev.state_key === this.userId) {
           // Our own writes come back through sync, possibly several in a row; only a selection
           // we did not send ourselves is a change from another device.
-          const sent = this.pushed.get(room.id) ?? [];
-          const i = sent.indexOf(normalise(favorites));
-          if (i >= 0) sent.splice(0, i + 1);
-          else this.onOwnSelection?.(room.id, favorites);
+          if (!consumeEcho(this.pushed.get(room.id) ?? [], favorites)) this.onOwnSelection?.(room.id, favorites);
         }
         break;
       }
@@ -474,7 +474,7 @@ export class MatrixClient {
   async putSelection(roomId: string, favorites: string[]) {
     const sent = this.pushed.get(roomId) ?? [];
     this.pushed.set(roomId, sent);
-    const marker = normalise(favorites);
+    const marker = normaliseSelection(favorites);
     sent.push(marker);
     if (sent.length > 10) sent.shift();
     try {
@@ -525,6 +525,21 @@ export class MatrixClient {
     }
     await this.putState(roomId, CONFIG_TYPE, '', { schedule_url: scheduleUrl });
     this.addSharingRoom(roomId);
+  }
+
+  /**
+   * Adds the app as a widget to the room, so members can open it inside Element.
+   * `appUrl` is where the app is hosted; Element fills in the `$…` placeholders.
+   */
+  async addWidget(roomId: string, appUrl: string) {
+    await this.putState(roomId, WIDGET_TYPE, WIDGET_ID, {
+      id: WIDGET_ID,
+      type: 'm.custom',
+      name: 'Conference schedule',
+      url: `${appUrl}?matrix_user_id=$matrix_user_id&matrix_room_id=$matrix_room_id`,
+      creatorUserId: this.userId,
+      data: {},
+    });
   }
 
   private addSharingRoom(roomId: string) {

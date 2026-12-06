@@ -10,6 +10,7 @@
     "mock": "node mock/server.mjs"
   },
   "dependencies": {
+    "matrix-widget-api": "^1.20.0",
     "preact": "^10.24.0"
   },
   "devDependencies": {

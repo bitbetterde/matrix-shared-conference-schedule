@@ -232,6 +232,13 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { joined: Object.fromEntries([...room.members].map(([id, name]) => [id, { display_name: name, avatar_url: avatar(id) }])) });
     }
 
+    m = path.match(/^\/rooms\/([^/]+)\/state$/);
+    if (m && req.method === 'GET') {
+      const room = rooms.get(decodeURIComponent(m[1]));
+      if (!room?.members.has(userId)) return fail(res, 403, 'M_FORBIDDEN', 'Not in this room');
+      return send(res, 200, [...room.state.values()].map(publicEvent));
+    }
+
     m = path.match(/^\/rooms\/([^/]+)\/state\/([^/]+)\/?(.*)$/);
     if (m && req.method === 'GET') {
       const [roomId, type, stateKey] = m.slice(1).map(decodeURIComponent);
