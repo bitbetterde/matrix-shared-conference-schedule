@@ -1,0 +1,95 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f4;
+  --surface: #ffffff;
+  --text: #1c1c1a;
+  --muted: #66665f;
+  --line: #deded8;
+  --accent: #b45309;
+  --accent-text: #ffffff;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 15px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615;
+    --surface: #222220;
+    --text: #ecece6;
+    --muted: #a3a39a;
+    --line: #3a3a36;
+    --accent: #f59e0b;
+    --accent-text: #1c1c1a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+#app { display: flex; flex-direction: column; height: 100dvh; }
+h1, h2, h3, p { margin: 0; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 0.4rem 0.75rem; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+button.link { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
+a { color: var(--accent); }
+small { color: var(--muted); }
+
+.top { padding: 0.75rem 1rem 0.5rem; border-bottom: 1px solid var(--line); background: var(--surface); display: grid; gap: 0.5rem; }
+.title { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.title h1 { font-size: 1.15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connection { display: inline-flex; align-items: center; gap: 0.45rem; white-space: nowrap; flex-shrink: 0; }
+.connection .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--muted); }
+.connection.on .dot { background: #2f9e44; }
+.bar { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; justify-content: space-between; }
+.tabs { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+.tabs button[aria-selected='true'] { background: var(--text); color: var(--bg); border-color: var(--text); }
+.legend { display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; font-size: 0.9rem; }
+.legend-item { display: inline-flex; align-items: center; gap: 0.35rem; }
+.notice { font-size: 0.9rem; color: var(--muted); }
+.error { color: #c92a2a; }
+@media (prefers-color-scheme: dark) { .error { color: #ff8787; } }
+
+main { flex: 1; min-height: 0; display: flex; }
+.empty { padding: 2rem; color: var(--muted); }
+.grid-scroll { flex: 1; overflow: auto; }
+.grid { display: grid; column-gap: 6px; padding: 0 0.75rem 2rem 0; }
+.corner, .room { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 0.6rem 0.25rem; font-weight: 600; border-bottom: 1px solid var(--line); }
+.corner { left: 0; z-index: 4; }
+.hour { position: sticky; left: 0; z-index: 2; background: var(--bg); color: var(--muted); font-size: 0.8rem; padding: 2px 0.5rem 0; text-align: right; font-variant-numeric: tabular-nums; }
+.hour-line { border-top: 1px solid var(--line); pointer-events: none; }
+
+.talk { z-index: 1; margin: 1px 0; padding: 0.3rem 0.45rem 0.3rem 0.6rem; background: var(--surface); border: 1px solid var(--line); border-left: 5px solid var(--track); border-radius: 6px; overflow: hidden; cursor: pointer; display: flex; flex-direction: column; gap: 0.15rem; min-height: 0; }
+.talk:hover { border-color: var(--track); }
+.talk.mine { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border-color: var(--accent); border-left-color: var(--track); }
+.talk.dim { opacity: 0.28; }
+.talk-head { display: flex; justify-content: space-between; align-items: center; gap: 0.25rem; }
+.time { font-size: 0.75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.star { border: 0; background: none; padding: 0 0.15rem; font-size: 1.15rem; line-height: 1; color: var(--muted); }
+.star[aria-pressed='true'] { color: var(--accent); }
+.talk h3 { font-size: 0.88rem; line-height: 1.2; font-weight: 600; }
+.persons { font-size: 0.8rem; color: var(--muted); }
+.talk .persons { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+.talk .chips { margin-top: auto; flex-shrink: 0; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 3px; }
+.chip { display: inline-flex; align-items: center; justify-content: center; min-width: 1.45rem; height: 1.45rem; padding: 0 0.25rem; border-radius: 999px; color: #fff; font-size: 0.65rem; font-weight: 700; }
+.chip.more { background: var(--muted); }
+
+.backdrop { position: fixed; inset: 0; z-index: 10; background: rgb(0 0 0 / 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 1rem; overflow: auto; }
+.dialog { position: relative; width: min(34rem, 100%); background: var(--surface); border-radius: 10px; padding: 1.25rem; display: grid; gap: 0.6rem; box-shadow: 0 10px 40px rgb(0 0 0 / 0.3); }
+.dialog > div, .dialog form { display: grid; gap: 0.6rem; }
+.dialog h2 { font-size: 1.2rem; padding-right: 2rem; }
+.dialog h3 { font-size: 0.95rem; margin-top: 0.6rem; }
+.close { position: absolute; top: 0.6rem; right: 0.6rem; border: 0; background: none; font-size: 1.4rem; line-height: 1; padding: 0.2rem 0.5rem; }
+.meta, .hint { color: var(--muted); font-size: 0.9rem; }
+.subtitle { font-style: italic; }
+.track { font-size: 0.85rem; border-left: 5px solid var(--track); padding-left: 0.5rem; }
+.abstract { white-space: pre-line; line-height: 1.45; }
+.going { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; flex-wrap: wrap; }
+.actions { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-top: 0.4rem; }
+label { display: grid; gap: 0.25rem; font-size: 0.9rem; }
+input:not([type='radio']), select { padding: 0.45rem 0.6rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); min-width: 0; }
+.row { display: flex !important; gap: 0.5rem; }
+.row input, .row select { flex: 1; }
+.rooms { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+.radio { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 1rem; cursor: pointer; }
+.radio small { display: block; }
