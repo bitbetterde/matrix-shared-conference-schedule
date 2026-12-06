@@ -108,10 +108,11 @@ function Rooms({ client, activeRoomId, scheduleUrl, onLogout, onSelectRoom }: Pr
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const rooms = [...client.rooms.values()].filter((r) => !r.isSpace);
   const byLabel = (a: Room, b: Room) => client.roomLabel(a).localeCompare(client.roomLabel(b));
-  const enabled = rooms.filter((r) => r.scheduleUrl).sort(byLabel);
-  const enableable = rooms.filter((r) => !r.scheduleUrl && client.canEnable(r)).sort(byLabel);
+  const enabled = [...client.rooms.values()].filter((r) => r.scheduleUrl).sort(byLabel);
+  const checking = client.discovery;
+  const others = client.otherRooms;
+  const loadingOthers = client.otherRoomsProgress;
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -137,8 +138,13 @@ function Rooms({ client, activeRoomId, scheduleUrl, onLogout, onSelectRoom }: Pr
       {client.error && <p class="error">Sync problem: {client.error}</p>}
 
       <h3>Share picks with</h3>
-      {!client.synced && <p class="hint">Loading rooms…</p>}
-      {client.synced && enabled.length === 0 && <p class="hint">None of your rooms is set up for schedule sharing yet.</p>}
+      {checking && (
+        <p class="hint">
+          Looking through your rooms… {checking.total > 0 && `${checking.done} of ${checking.total}`}
+        </p>
+      )}
+      {!checking && !client.synced && <p class="hint">Loading picks…</p>}
+      {!checking && client.synced && enabled.length === 0 && <p class="hint">None of your rooms is set up for schedule sharing yet.</p>}
       <ul class="rooms">
         {enabled.map((r) => (
           <li key={r.id}>
@@ -182,37 +188,41 @@ function Rooms({ client, activeRoomId, scheduleUrl, onLogout, onSelectRoom }: Pr
       </form>
       <p class="hint">Invite your friends to the room from your usual Matrix app.</p>
 
-      {enableable.length > 0 && (
-        <>
-          <h3>Use an existing room</h3>
-          <form
-            class="row"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const room = client.rooms.get(enableId);
-              if (room)
-                void run(async () => {
-                  await client.enableRoom(room, scheduleUrl);
-                  onSelectRoom(room.id);
-                  setEnableId('');
-                });
-            }}
-          >
-            <select value={enableId} onChange={(e) => setEnableId(e.currentTarget.value)} required>
-              <option value="">Choose a room…</option>
-              {enableable.map((r) => (
-                <option value={r.id} key={r.id}>
-                  {client.roomLabel(r)}
-                </option>
-              ))}
-            </select>
-            <button type="submit" disabled={busy || !enableId}>
-              Enable
-            </button>
-          </form>
-          <p class="hint">This changes the room's permissions so every member can publish their own picks.</p>
-        </>
+      <h3>Use an existing room</h3>
+      {!others && (
+        <p>
+          <button disabled={!!checking || !!loadingOthers} onClick={() => void run(() => client.loadOtherRooms())}>
+            {loadingOthers ? `Loading rooms… ${loadingOthers.done} of ${loadingOthers.total}` : 'Show my rooms'}
+          </button>
+        </p>
       )}
+      {others && others.length === 0 && <p class="hint">No other named rooms found.</p>}
+      {others && others.length > 0 && (
+        <form
+          class="row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(async () => {
+              await client.enableRoom(enableId, scheduleUrl);
+              onSelectRoom(enableId);
+              setEnableId('');
+            });
+          }}
+        >
+          <select value={enableId} onChange={(e) => setEnableId(e.currentTarget.value)} required>
+            <option value="">Choose a room…</option>
+            {others.map((r) => (
+              <option value={r.id} key={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+          <button type="submit" disabled={busy || !enableId}>
+            Enable
+          </button>
+        </form>
+      )}
+      <p class="hint">You need to be an admin of the room. This changes its permissions so every member can publish their own picks.</p>
       {error && <p class="error">{error}</p>}
     </div>
   );

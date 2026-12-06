@@ -115,6 +115,10 @@ function welcome(userId, name) {
   if (pl.users[userId] !== 100) setState(flat, uid('alice'), 'm.room.power_levels', '', { ...pl, users: { ...pl.users, [userId]: 100 } });
 }
 
+// Set SLIDING=0 to make the mock behave like a homeserver without sliding sync.
+const SLIDING = process.env.SLIDING !== '0';
+const SLIDING_PREFIX = '/_matrix/client/unstable/org.matrix.simplified_msc3575';
+
 // --- http ------------------------------------------------------------------
 function send(res, status, body) {
   res.writeHead(status, {
@@ -139,6 +143,22 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'OPTIONS') return send(res, 200, {});
     const url = new URL(req.url, `http://localhost:${PORT}`);
+    if (url.pathname === '/_matrix/client/versions') {
+      return send(res, 200, { versions: ['v1.11'], unstable_features: { 'org.matrix.simplified_msc3575': SLIDING } });
+    }
+    if (SLIDING && url.pathname === `${SLIDING_PREFIX}/sync` && req.method === 'POST') {
+      const userId = tokens.get((req.headers.authorization ?? '').replace(/^Bearer /, ''));
+      if (!userId) return fail(res, 401, 'M_UNKNOWN_TOKEN', 'Unknown access token');
+      const list = (await readBody(req)).lists?.all ?? {};
+      const [from, to] = list.ranges?.[0] ?? [0, 99];
+      const mine = [...rooms].filter(([, room]) => room.members.has(userId));
+      const out = {};
+      for (const [roomId, room] of mine.slice(from, to + 1)) {
+        const required = (list.required_state ?? []).map(([type, key]) => room.state.get(`${type}|${key}`)).filter(Boolean).map(publicEvent);
+        out[roomId] = { name: room.state.get('m.room.name|')?.content.name, initial: true, required_state: required, timeline: [] };
+      }
+      return send(res, 200, { pos: String(pos), lists: { all: { count: mine.length } }, rooms: out, extensions: {} });
+    }
     const path = url.pathname.replace(/^\/_matrix\/client\/(v3|r0)/, '');
     if (path === url.pathname) return fail(res, 404, 'M_NOT_FOUND', 'Not found');
 
@@ -173,14 +193,20 @@ const server = http.createServer(async (req, res) => {
           req.on('close', resolve);
         });
       }
+      const only = JSON.parse(url.searchParams.get('filter') ?? '{}').room?.rooms;
       const join = {};
       for (const [roomId, room] of rooms) {
         if (!room.members.has(userId)) continue;
+        if (only && !only.includes(roomId)) continue;
         const events = [...room.state.values()].filter((ev) => since === undefined || ev.pos > since).sort((a, b) => a.pos - b.pos).map(publicEvent);
         if (!events.length) continue;
         join[roomId] = since === undefined ? { state: { events }, timeline: { events: [] } } : { state: { events: [] }, timeline: { events } };
       }
       return send(res, 200, { next_batch: String(pos), rooms: { join } });
+    }
+
+    if (path === '/joined_rooms' && req.method === 'GET') {
+      return send(res, 200, { joined_rooms: [...rooms].filter(([, room]) => room.members.has(userId)).map(([id]) => id) });
     }
 
     if (path === '/createRoom' && req.method === 'POST') {
@@ -199,6 +225,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     m = path.match(/^\/rooms\/([^/]+)\/state\/([^/]+)\/?(.*)$/);
+    if (m && req.method === 'GET') {
+      const [roomId, type, stateKey] = m.slice(1).map(decodeURIComponent);
+      const room = rooms.get(roomId);
+      if (!room?.members.has(userId)) return fail(res, 403, 'M_FORBIDDEN', 'Not in this room');
+      const ev = room.state.get(`${type}|${stateKey}`);
+      return ev ? send(res, 200, ev.content) : fail(res, 404, 'M_NOT_FOUND', 'Event not found');
+    }
     if (m && req.method === 'PUT') {
       const [roomId, type, stateKey] = m.slice(1).map(decodeURIComponent);
       const room = rooms.get(roomId);

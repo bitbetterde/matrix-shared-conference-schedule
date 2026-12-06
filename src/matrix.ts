@@ -13,16 +13,27 @@ const STATE_TYPES = [
   CONFIG_TYPE,
 ];
 
-const SYNC_FILTER = JSON.stringify({
-  presence: { types: [] },
-  account_data: { types: [] },
-  room: {
-    ephemeral: { types: [] },
+// Syncing a whole account can take minutes, so the sync is limited to the rooms that share picks.
+const syncFilter = (roomIds: string[]) =>
+  JSON.stringify({
+    presence: { types: [] },
     account_data: { types: [] },
-    state: { types: STATE_TYPES },
-    timeline: { types: STATE_TYPES, limit: 50 },
-  },
-});
+    room: {
+      rooms: roomIds,
+      ephemeral: { types: [] },
+      account_data: { types: [] },
+      state: { types: STATE_TYPES },
+      timeline: { types: STATE_TYPES, limit: 50 },
+    },
+  });
+
+const REQUEST_TIMEOUT = 20_000;
+const SYNC_TIMEOUT = 30_000;
+const DISCOVERY_CONCURRENCY = 8;
+// Simplified sliding sync (MSC4186), as implemented by Synapse. Only used to list rooms quickly.
+const SLIDING_FEATURE = 'org.matrix.simplified_msc3575';
+const SLIDING_PAGE = 200;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface Session {
   baseUrl: string;
@@ -47,6 +58,7 @@ export interface Room {
 }
 
 export class MatrixError extends Error {
+  retryAfterMs?: number;
   constructor(
     public status: number,
     public errcode: string | undefined,
@@ -75,20 +87,32 @@ export async function discoverHomeserver(input: string): Promise<string> {
   return `https://${server}`;
 }
 
-async function rawRequest(baseUrl: string, method: string, path: string, opts: { token?: string; body?: unknown; query?: Record<string, string>; signal?: AbortSignal } = {}) {
-  const url = new URL(baseUrl + '/_matrix/client/v3' + path);
+async function rawRequest(
+  baseUrl: string,
+  method: string,
+  path: string,
+  opts: { token?: string; body?: unknown; query?: Record<string, string>; signal?: AbortSignal; timeout?: number; prefix?: string } = {},
+) {
+  const timeout = AbortSignal.timeout(opts.timeout ?? REQUEST_TIMEOUT);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  const url = new URL(baseUrl + (opts.prefix ?? '/_matrix/client/v3') + path);
   for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
   const headers: Record<string, string> = {};
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(url, {
-    method,
-    headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    signal: opts.signal,
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, { method, headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, signal });
+  } catch (e) {
+    if (timeout.aborted && !opts.signal?.aborted) throw new Error('The homeserver did not answer in time.');
+    throw e;
+  }
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new MatrixError(res.status, json.errcode, json.error ?? `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new MatrixError(res.status, json.errcode, json.error ?? `HTTP ${res.status}`);
+    err.retryAfterMs = json.retry_after_ms;
+    throw err;
+  }
   return json;
 }
 
@@ -119,9 +143,15 @@ export function ssoRedirectUrl(baseUrl: string, returnTo: string): string {
 const normalise = (favorites: string[]) => JSON.stringify([...new Set(favorites)].sort());
 
 export class MatrixClient {
+  /** Rooms that are set up for sharing picks. Only these are synced. */
   rooms = new Map<string, Room>();
   synced = false;
   error?: string;
+  /** Progress of looking through the joined rooms for ones that share picks. */
+  discovery: { done: number; total: number } | null = null;
+  /** Named rooms that are not set up yet; filled by loadOtherRooms(). */
+  otherRooms: { id: string; name: string }[] | null = null;
+  otherRoomsProgress: { done: number; total: number } | null = null;
   /** Called when our own selection changed somewhere else (another device or client). */
   onOwnSelection?: (roomId: string, favorites: string[]) => void;
   onLoggedOut?: () => void;
@@ -129,6 +159,8 @@ export class MatrixClient {
   private listeners = new Set<() => void>();
   private abort?: AbortController;
   private running = false;
+  private generation = 0;
+  private joined: string[] = [];
   private lastPushed = new Map<string, string>();
 
   constructor(public session: Session) {}
@@ -146,14 +178,165 @@ export class MatrixClient {
     for (const fn of this.listeners) fn();
   }
 
-  private request(method: string, path: string, body?: unknown, query?: Record<string, string>, signal?: AbortSignal) {
-    return rawRequest(this.session.baseUrl, method, path, { token: this.session.accessToken, body, query, signal });
+  private async request(method: string, path: string, body?: unknown, query?: Record<string, string>, signal?: AbortSignal, timeout?: number): Promise<any> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await rawRequest(this.session.baseUrl, method, path, { token: this.session.accessToken, body, query, signal, timeout });
+      } catch (e) {
+        if (e instanceof MatrixError && e.status === 429 && attempt < 5) await sleep(Math.min(e.retryAfterMs ?? 2000, 15_000));
+        else throw e;
+      }
+    }
+  }
+
+  private getState(roomId: string, type: string): Promise<any | null> {
+    return this.request('GET', `/rooms/${encodeURIComponent(roomId)}/state/${encodeURIComponent(type)}/`).catch((e) => {
+      if (e instanceof MatrixError && (e.status === 404 || e.status === 403)) return null;
+      throw e;
+    });
+  }
+
+  private get cacheKey() {
+    return `sharingRooms:${this.userId}`;
   }
 
   start() {
     if (this.running) return;
     this.running = true;
-    void this.loop();
+    try {
+      const cached = JSON.parse(localStorage.getItem(this.cacheKey) ?? 'null');
+      if (Array.isArray(cached)) this.startSync(cached);
+    } catch {
+      // no usable cache
+    }
+    void this.discover();
+  }
+
+  /** Runs `fn` for every item with a few requests in flight at a time. */
+  private async forEachRoom(ids: string[], progress: { done: number; total: number }, fn: (id: string) => Promise<void>) {
+    let next = 0;
+    const worker = async () => {
+      while (this.running && next < ids.length) {
+        const id = ids[next++];
+        await fn(id).catch(() => undefined);
+        progress.done++;
+        this.emit();
+      }
+    };
+    await Promise.all(Array.from({ length: DISCOVERY_CONCURRENCY }, worker));
+  }
+
+  /** Finds the joined rooms that carry the schedule config event. */
+  async discover() {
+    if (this.discovery) return;
+    const progress = (this.discovery = { done: 0, total: 0 });
+    this.emit();
+    try {
+      let found = await this.discoverWithSlidingSync(progress).catch((e) => {
+        if (e instanceof MatrixError && e.status === 401) throw e;
+        return null; // not supported or failed: use the slower way below
+      });
+      if (!found) {
+        progress.done = 0;
+        this.joined = (await this.request('GET', '/joined_rooms')).joined_rooms ?? [];
+        progress.total = this.joined.length;
+        const viaState: string[] = [];
+        await this.forEachRoom(this.joined, progress, async (id) => {
+          if (await this.getState(id, CONFIG_TYPE)) viaState.push(id);
+        });
+        found = viaState;
+      }
+      if (!this.running) return;
+      this.error = undefined;
+      this.setSharingRooms(found.sort());
+    } catch (e) {
+      if (this.handleAuthError(e)) return;
+      this.error = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.discovery = null;
+      this.emit();
+    }
+  }
+
+  /**
+   * Lists all joined rooms in a few requests, including their names and whether they share picks.
+   * Returns null when the homeserver does not offer sliding sync.
+   */
+  private async discoverWithSlidingSync(progress: { done: number; total: number }): Promise<string[] | null> {
+    const { baseUrl, accessToken } = this.session;
+    const versions = await rawRequest(baseUrl, 'GET', '/versions', { prefix: '/_matrix/client', token: accessToken });
+    if (!versions?.unstable_features?.[SLIDING_FEATURE]) return null;
+
+    const joined: string[] = [];
+    const found: string[] = [];
+    const others: { id: string; name: string }[] = [];
+    let count = Infinity;
+    for (let start = 0; start < count && this.running; start += SLIDING_PAGE) {
+      const res = await rawRequest(baseUrl, 'POST', '/sync', {
+        prefix: `/_matrix/client/unstable/${SLIDING_FEATURE}`,
+        token: accessToken,
+        query: { timeout: '0' },
+        timeout: 60_000,
+        body: {
+          lists: {
+            all: {
+              ranges: [[start, start + SLIDING_PAGE - 1]],
+              required_state: [
+                [CONFIG_TYPE, ''],
+                ['m.room.create', ''],
+              ],
+              timeline_limit: 0,
+            },
+          },
+        },
+      });
+      count = res.lists?.all?.count ?? 0;
+      const page = Object.entries<any>(res.rooms ?? {});
+      if (!page.length) break;
+      for (const [id, room] of page) {
+        if (room.invite_state) continue;
+        joined.push(id);
+        const state: any[] = room.required_state ?? [];
+        if (state.some((ev) => ev.type === CONFIG_TYPE && typeof ev.content?.schedule_url === 'string')) found.push(id);
+        else if (room.name && !state.some((ev) => ev.type === 'm.room.create' && ev.content?.type === 'm.space')) others.push({ id, name: room.name });
+      }
+      progress.total = count;
+      progress.done = Math.min(start + SLIDING_PAGE, count);
+      this.emit();
+    }
+    this.joined = joined;
+    this.otherRooms = others.sort((a, b) => a.name.localeCompare(b.name));
+    return found;
+  }
+
+  private setSharingRooms(ids: string[]) {
+    localStorage.setItem(this.cacheKey, JSON.stringify(ids));
+    const current = [...this.syncedIds].sort();
+    if (this.synced && current.length === ids.length && current.every((id, i) => id === ids[i])) return;
+    this.startSync(ids);
+  }
+
+  private syncedIds: string[] = [];
+
+  private startSync(ids: string[]) {
+    this.generation++;
+    this.abort?.abort();
+    this.syncedIds = ids;
+    for (const id of [...this.rooms.keys()]) if (!ids.includes(id)) this.rooms.delete(id);
+    if (!ids.length) {
+      this.synced = true;
+      this.emit();
+      return;
+    }
+    this.synced = false;
+    void this.loop(this.generation, ids);
+  }
+
+  private handleAuthError(e: unknown): boolean {
+    if (!(e instanceof MatrixError) || !(e.status === 401 || e.errcode === 'M_UNKNOWN_TOKEN')) return false;
+    this.running = false;
+    this.onLoggedOut?.();
+    return true;
   }
 
   stop() {
@@ -166,29 +349,27 @@ export class MatrixClient {
     await this.request('POST', '/logout', {}).catch(() => undefined);
   }
 
-  private async loop() {
+  private async loop(generation: number, ids: string[]) {
+    const filter = syncFilter(ids);
+    const active = () => this.running && generation === this.generation;
     let since: string | undefined;
-    while (this.running) {
-      this.abort = new AbortController();
+    while (active()) {
+      const abort = (this.abort = new AbortController());
       try {
-        const query: Record<string, string> = { filter: SYNC_FILTER, timeout: since ? '30000' : '0' };
+        const query: Record<string, string> = { filter, timeout: since ? String(SYNC_TIMEOUT) : '0' };
         if (since) query.since = since;
-        const res = await this.request('GET', '/sync', undefined, query, this.abort.signal);
+        const res = await this.request('GET', '/sync', undefined, query, abort.signal, SYNC_TIMEOUT + 60_000);
+        if (!active()) return;
         this.applySync(res);
         since = res.next_batch;
         this.synced = true;
         this.error = undefined;
         this.emit();
       } catch (e) {
-        if (!this.running) return;
-        if (e instanceof MatrixError && (e.status === 401 || e.errcode === 'M_UNKNOWN_TOKEN')) {
-          this.running = false;
-          this.onLoggedOut?.();
-          return;
-        }
+        if (!active() || this.handleAuthError(e)) return;
         this.error = e instanceof Error ? e.message : String(e);
         this.emit();
-        await new Promise((r) => setTimeout(r, 3000));
+        await sleep(3000);
       }
     }
   }
@@ -196,6 +377,7 @@ export class MatrixClient {
   private applySync(res: any) {
     for (const roomId of Object.keys(res.rooms?.leave ?? {})) this.rooms.delete(roomId);
     for (const [roomId, data] of Object.entries<any>(res.rooms?.join ?? {})) {
+      if (!this.syncedIds.includes(roomId)) continue;
       let room = this.rooms.get(roomId);
       if (!room) {
         room = { id: roomId, heroes: [], isSpace: false, additionalCreators: [], selections: new Map() };
@@ -290,13 +472,50 @@ export class MatrixClient {
     }
   }
 
-  /** Lets every member write their own selection and stores which schedule the room uses. */
-  async enableRoom(room: Room, scheduleUrl: string) {
-    const pl = room.powerLevels ?? {};
-    if (pl.events?.[SELECTION_TYPE] !== 0) {
-      await this.putState(room.id, 'm.room.power_levels', '', { ...pl, events: { ...(pl.events ?? {}), [SELECTION_TYPE]: 0 } });
+  /** Loads the names of joined rooms that are not set up yet, for the "use an existing room" list. */
+  async loadOtherRooms() {
+    if (this.otherRoomsProgress) return;
+    const ids = this.joined.filter((id) => !this.syncedIds.includes(id));
+    const progress = (this.otherRoomsProgress = { done: 0, total: ids.length });
+    const found: { id: string; name: string }[] = [];
+    this.emit();
+    try {
+      await this.forEachRoom(ids, progress, async (id) => {
+        // Rooms without a name are mostly direct chats, which are left out.
+        const name = (await this.getState(id, 'm.room.name'))?.name;
+        if (name) found.push({ id, name });
+      });
+      this.otherRooms = found.sort((a, b) => a.name.localeCompare(b.name));
+    } finally {
+      this.otherRoomsProgress = null;
+      this.emit();
     }
-    await this.putState(room.id, CONFIG_TYPE, '', { schedule_url: scheduleUrl });
+  }
+
+  /** Lets every member write their own selection and stores which schedule the room uses. */
+  async enableRoom(roomId: string, scheduleUrl: string) {
+    const [create, pl] = await Promise.all([this.getState(roomId, 'm.room.create'), this.getState(roomId, 'm.room.power_levels')]);
+    const room: Room = {
+      id: roomId,
+      heroes: [],
+      isSpace: create?.type === 'm.space',
+      roomVersion: create?.room_version ?? '1',
+      additionalCreators: Array.isArray(create?.additional_creators) ? create.additional_creators : [],
+      selections: new Map(),
+      powerLevels: pl ?? undefined,
+    };
+    if (!this.canEnable(room)) throw new Error('You need to be an admin of this room to set it up.');
+    if (pl.events?.[SELECTION_TYPE] !== 0) {
+      await this.putState(roomId, 'm.room.power_levels', '', { ...pl, events: { ...(pl.events ?? {}), [SELECTION_TYPE]: 0 } });
+    }
+    await this.putState(roomId, CONFIG_TYPE, '', { schedule_url: scheduleUrl });
+    this.addSharingRoom(roomId);
+  }
+
+  private addSharingRoom(roomId: string) {
+    if (!this.joined.includes(roomId)) this.joined.push(roomId);
+    this.otherRooms = this.otherRooms?.filter((r) => r.id !== roomId) ?? null;
+    if (!this.syncedIds.includes(roomId)) this.setSharingRooms([...this.syncedIds, roomId].sort());
   }
 
   async createRoom(name: string, scheduleUrl: string): Promise<string> {
@@ -320,6 +539,7 @@ export class MatrixClient {
         },
       },
     });
+    this.addSharingRoom(res.room_id);
     return res.room_id;
   }
 

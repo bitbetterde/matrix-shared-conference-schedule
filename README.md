@@ -29,6 +29,11 @@ To try it without a real Matrix account, start the mock, click "Connect to Matri
 Picks are also kept in the browser's local storage, so the app works without Matrix. One room is
 active at a time; selecting a room merges your local picks with what you already shared there.
 
+The app never syncs the whole account. It first finds the rooms that carry the config event, using
+sliding sync (MSC4186) where the homeserver offers it and one small request per joined room
+otherwise, and then runs a normal `/sync` limited to those rooms. The list is cached per user.
+`SLIDING=0 npm run mock` makes the mock behave like a server without sliding sync.
+
 State events are not end-to-end encrypted: homeserver admins of the room's members can read picks.
 
 ## Layout
