@@ -54,7 +54,12 @@ export interface Room {
   scheduleUrl?: string;
   selections: Map<string, string[]>;
   powerLevels?: any;
-  members?: Map<string, string>; // user id -> display name
+  members?: Map<string, Member>;
+}
+
+export interface Member {
+  name: string;
+  avatar?: string; // mxc:// URI
 }
 
 export class MatrixError extends Error {
@@ -161,7 +166,9 @@ export class MatrixClient {
   private running = false;
   private generation = 0;
   private joined: string[] = [];
-  private lastPushed = new Map<string, string>();
+  /** Selections we sent per room that have not come back through sync yet. */
+  private pushed = new Map<string, string[]>();
+  private avatars = new Map<string, string | null>();
 
   constructor(public session: Session) {}
 
@@ -416,8 +423,13 @@ export class MatrixClient {
         if (ev.state_key !== ev.sender) break;
         const favorites: string[] = Array.isArray(c.favorites) ? c.favorites.filter((g: unknown) => typeof g === 'string') : [];
         room.selections.set(ev.state_key, favorites);
-        if (ev.state_key === this.userId && normalise(favorites) !== this.lastPushed.get(room.id)) {
-          this.onOwnSelection?.(room.id, favorites);
+        if (ev.state_key === this.userId) {
+          // Our own writes come back through sync, possibly several in a row; only a selection
+          // we did not send ourselves is a change from another device.
+          const sent = this.pushed.get(room.id) ?? [];
+          const i = sent.indexOf(normalise(favorites));
+          if (i >= 0) sent.splice(0, i + 1);
+          else this.onOwnSelection?.(room.id, favorites);
         }
         break;
       }
@@ -460,14 +472,17 @@ export class MatrixClient {
   }
 
   async putSelection(roomId: string, favorites: string[]) {
-    const previous = this.lastPushed.get(roomId);
-    this.lastPushed.set(roomId, normalise(favorites));
+    const sent = this.pushed.get(roomId) ?? [];
+    this.pushed.set(roomId, sent);
+    const marker = normalise(favorites);
+    sent.push(marker);
+    if (sent.length > 10) sent.shift();
     try {
       await this.putState(roomId, SELECTION_TYPE, this.userId, { favorites });
       this.rooms.get(roomId)?.selections.set(this.userId, favorites);
     } catch (e) {
-      if (previous === undefined) this.lastPushed.delete(roomId);
-      else this.lastPushed.set(roomId, previous);
+      const i = sent.lastIndexOf(marker);
+      if (i >= 0) sent.splice(i, 1);
       throw e;
     }
   }
@@ -543,11 +558,50 @@ export class MatrixClient {
     return res.room_id;
   }
 
+  /**
+   * Returns a displayable URL for an mxc:// avatar once it has been downloaded, undefined until
+   * then. Media needs the access token, so it cannot be used as an <img> source directly.
+   */
+  avatarSrc(mxc: string | undefined): string | undefined {
+    if (!mxc) return undefined;
+    const cached = this.avatars.get(mxc);
+    if (cached === undefined) {
+      this.avatars.set(mxc, null);
+      void this.fetchAvatar(mxc);
+    }
+    return cached ?? undefined;
+  }
+
+  private async fetchAvatar(mxc: string) {
+    const m = /^mxc:\/\/([^/]+)\/([^/?#]+)$/.exec(mxc);
+    if (!m) return;
+    const path = `/thumbnail/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2])}?width=64&height=64&method=crop`;
+    // Authenticated media first, then the older unauthenticated endpoint for servers without it.
+    const attempts: [string, HeadersInit][] = [
+      ['/_matrix/client/v1/media', { Authorization: `Bearer ${this.session.accessToken}` }],
+      ['/_matrix/media/v3', {}],
+    ];
+    for (const [prefix, headers] of attempts) {
+      try {
+        const res = await fetch(this.session.baseUrl + prefix + path, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT) });
+        if (!res.ok) continue;
+        this.avatars.set(mxc, URL.createObjectURL(await res.blob()));
+        this.emit();
+        return;
+      } catch {
+        // try the next endpoint; without an image the initials are shown
+      }
+    }
+  }
+
   async loadMembers(roomId: string) {
     const res = await this.request('GET', `/rooms/${encodeURIComponent(roomId)}/joined_members`);
-    const members = new Map<string, string>();
+    const members = new Map<string, Member>();
     for (const [userId, info] of Object.entries<any>(res.joined ?? {})) {
-      members.set(userId, info?.display_name || userId.slice(1).split(':')[0]);
+      members.set(userId, {
+        name: info?.display_name || userId.slice(1).split(':')[0],
+        avatar: typeof info?.avatar_url === 'string' ? info.avatar_url : undefined,
+      });
     }
     const room = this.rooms.get(roomId);
     if (room) room.members = members;

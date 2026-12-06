@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
-import { DayGrid, FriendChips, durationLabel, friendColor, initials, timeFormatter, type Filter, type Friend } from './grid';
+import { Avatar, DayGrid, FriendChips, durationLabel, timeFormatter, type Filter, type Friend } from './grid';
 import { MatrixClient, loginWithToken, type Session } from './matrix';
 import { MatrixPanel, SSO_PENDING_KEY } from './matrix-panel';
 import { DEFAULT_SCHEDULE_URL, allowedScheduleUrl, cachedSchedule, fetchSchedule, type Schedule, type Talk } from './schedule';
 
 const SESSION_KEY = 'matrixSession';
 const favKey = (acronym: string) => `favs:${acronym}`;
+// Which Matrix account the locally stored picks were last shared as ('' or missing: none yet).
+const ownerKey = (acronym: string) => `favsOwner:${acronym}`;
 
 function loadSession(): Session | null {
   try {
@@ -151,7 +153,11 @@ export function App() {
     mergedFor.current = key;
     client.loadMembers(room.id).catch(() => undefined);
     const remote = room.selections.get(client.userId) ?? [];
-    const merged = new Set([...favsRef.current, ...remote]);
+    // Picks left in this browser by a different account must not leak into this one.
+    const owner = localStorage.getItem(ownerKey(scheduleReady.acronym));
+    const local = owner && owner !== client.userId ? [] : [...favsRef.current];
+    localStorage.setItem(ownerKey(scheduleReady.acronym), client.userId);
+    const merged = new Set([...local, ...remote]);
     updateFavs(merged, merged.size !== new Set(remote).size);
   });
 
@@ -170,7 +176,8 @@ export function App() {
     for (const [userId, picks] of room.selections) {
       if (userId === client.userId) continue;
       if (room.members && !room.members.has(userId)) continue; // left the room
-      const friend = { userId, name: room.members?.get(userId) ?? userId.slice(1).split(':')[0] };
+      const member = room.members?.get(userId);
+      const friend: Friend = { userId, name: member?.name ?? userId.slice(1).split(':')[0], avatar: client.avatarSrc(member?.avatar) };
       let count = 0;
       for (const guid of new Set(picks)) {
         if (!known.has(guid)) continue;
@@ -226,9 +233,7 @@ export function App() {
           <div class="legend">
             {friends.map((f) => (
               <span class="legend-item" key={f.userId} title={f.userId}>
-                <span class="chip" style={{ background: friendColor(f.userId) }}>
-                  {initials(f.name)}
-                </span>
+                <Avatar friend={f} />
                 {f.name} <small>{f.count}</small>
               </span>
             ))}

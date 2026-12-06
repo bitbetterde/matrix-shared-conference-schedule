@@ -3,6 +3,7 @@ import type { Day, Schedule, Talk } from './schedule';
 export interface Friend {
   userId: string;
   name: string;
+  avatar?: string; // displayable image URL, if the avatar is loaded
 }
 
 export type Filter = 'all' | 'mine' | 'friends';
@@ -32,15 +33,22 @@ export function durationLabel(talk: Talk): string {
   return min >= 60 ? `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ''}` : `${min}m`;
 }
 
+export function Avatar({ friend }: { friend: Friend }) {
+  if (friend.avatar) return <img class="chip" src={friend.avatar} alt={friend.name} title={friend.name} />;
+  return (
+    <span class="chip" style={{ background: friendColor(friend.userId) }} title={friend.name}>
+      {initials(friend.name)}
+    </span>
+  );
+}
+
 export function FriendChips({ friends, max = 5 }: { friends: Friend[]; max?: number }) {
   if (!friends.length) return null;
   const shown = friends.slice(0, max);
   return (
     <div class="chips">
       {shown.map((f) => (
-        <span class="chip" style={{ background: friendColor(f.userId) }} title={f.name} key={f.userId}>
-          {initials(f.name)}
-        </span>
+        <Avatar friend={f} key={f.userId} />
       ))}
       {friends.length > shown.length && <span class="chip more">+{friends.length - shown.length}</span>}
     </div>

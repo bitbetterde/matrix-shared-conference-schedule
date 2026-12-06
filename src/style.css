@@ -73,6 +73,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .chips { display: flex; flex-wrap: wrap; gap: 3px; }
 .chip { display: inline-flex; align-items: center; justify-content: center; min-width: 1.45rem; height: 1.45rem; padding: 0 0.25rem; border-radius: 999px; color: #fff; font-size: 0.65rem; font-weight: 700; }
 .chip.more { background: var(--muted); }
+img.chip { width: 1.45rem; padding: 0; object-fit: cover; }
 
 .backdrop { position: fixed; inset: 0; z-index: 10; background: rgb(0 0 0 / 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 1rem; overflow: auto; }
 .dialog { position: relative; width: min(34rem, 100%); background: var(--surface); border-radius: 10px; padding: 1.25rem; display: grid; gap: 0.6rem; box-shadow: 0 10px 40px rgb(0 0 0 / 0.3); }

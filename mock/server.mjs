@@ -159,6 +159,13 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, 200, { pos: String(pos), lists: { all: { count: mine.length } }, rooms: out, extensions: {} });
     }
+    if (url.pathname.startsWith('/_matrix/client/v1/media/thumbnail/')) {
+      // Authenticated media: one picture for Alice, so avatars can be tried out.
+      if (!tokens.has((req.headers.authorization ?? '').replace(/^Bearer /, ''))) return fail(res, 401, 'M_MISSING_TOKEN', 'Missing access token');
+      if (!url.pathname.endsWith(`/${SERVER_NAME}/alice`)) return fail(res, 404, 'M_NOT_FOUND', 'No such media');
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Access-Control-Allow-Origin': '*' });
+      return res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#e8590c"/><circle cx="32" cy="26" r="12" fill="#fff"/><rect x="12" y="42" width="40" height="22" rx="11" fill="#fff"/></svg>');
+    }
     const path = url.pathname.replace(/^\/_matrix\/client\/(v3|r0)/, '');
     if (path === url.pathname) return fail(res, 404, 'M_NOT_FOUND', 'Not found');
 
@@ -221,7 +228,8 @@ const server = http.createServer(async (req, res) => {
     if (m && req.method === 'GET') {
       const room = rooms.get(decodeURIComponent(m[1]));
       if (!room?.members.has(userId)) return fail(res, 403, 'M_FORBIDDEN', 'Not in this room');
-      return send(res, 200, { joined: Object.fromEntries([...room.members].map(([id, name]) => [id, { display_name: name }])) });
+      const avatar = (id) => (id === uid('alice') ? `mxc://${SERVER_NAME}/alice` : undefined);
+      return send(res, 200, { joined: Object.fromEntries([...room.members].map(([id, name]) => [id, { display_name: name, avatar_url: avatar(id) }])) });
     }
 
     m = path.match(/^\/rooms\/([^/]+)\/state\/([^/]+)\/?(.*)$/);
