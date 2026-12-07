@@ -42,8 +42,11 @@ small { color: var(--muted); }
 .bar { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; justify-content: space-between; }
 .tabs { display: flex; gap: 0.25rem; flex-wrap: wrap; }
 .tabs button[aria-selected='true'] { background: var(--text); color: var(--bg); border-color: var(--text); }
-.legend { display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; font-size: 0.9rem; }
-.legend-item { display: inline-flex; align-items: center; gap: 0.35rem; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.35rem 0.5rem; font-size: 0.9rem; }
+.legend { align-items: center; }
+.legend-item { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.15rem 0.6rem 0.15rem 0.2rem; border-radius: 999px; font-size: inherit; }
+.legend-item[aria-pressed='true'] { background: var(--text); color: var(--bg); border-color: var(--text); }
+.legend-item[aria-pressed='true'] small { color: inherit; }
 .notice { font-size: 0.9rem; color: var(--muted); }
 .error { color: #c92a2a; }
 @media (prefers-color-scheme: dark) { .error { color: #ff8787; } }

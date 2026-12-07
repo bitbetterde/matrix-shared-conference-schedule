@@ -50,6 +50,8 @@ export function App() {
   const [loadError, setLoadError] = useState('');
   const [dayIndex, setDayIndex] = useState(0);
   const [filter, setFilter] = useState<Filter>('all');
+  // When set, only this friend's picks are highlighted (overrides the filter tabs).
+  const [onlyFriend, setOnlyFriend] = useState<string | null>(null);
   const [openTalk, setOpenTalk] = useState<Talk | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [syncError, setSyncError] = useState('');
@@ -205,6 +207,8 @@ export function App() {
     friends.sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  const shownFriend = onlyFriend && friends.some((f) => f.userId === onlyFriend) ? onlyFriend : null;
+
   // --- render -------------------------------------------------------------
   const day = scheduleReady?.days[dayIndex];
   const connection = !client ? 'Connect to Matrix' : room ? client.roomLabel(room) : activeRoomId && !client.synced ? 'Connecting…' : 'Choose a room';
@@ -238,7 +242,16 @@ export function App() {
                   ['friends', "Friends' picks"],
                 ] as [Filter, string][]
               ).map(([value, label]) => (
-                <button role="tab" aria-selected={filter === value} disabled={value === 'friends' && !room} onClick={() => setFilter(value)} key={value}>
+                <button
+                  role="tab"
+                  aria-selected={!shownFriend && filter === value}
+                  disabled={value === 'friends' && !room}
+                  onClick={() => {
+                    setFilter(value);
+                    setOnlyFriend(null);
+                  }}
+                  key={value}
+                >
                   {label}
                 </button>
               ))}
@@ -248,10 +261,16 @@ export function App() {
         {friends.length > 0 && (
           <div class="legend">
             {friends.map((f) => (
-              <span class="legend-item" key={f.userId} title={f.userId}>
+              <button
+                class="legend-item"
+                aria-pressed={shownFriend === f.userId}
+                title={shownFriend === f.userId ? 'Show everything again' : `Show only ${f.name}'s picks`}
+                onClick={() => setOnlyFriend(shownFriend === f.userId ? null : f.userId)}
+                key={f.userId}
+              >
                 <Avatar friend={f} />
                 {f.name} <small>{f.count}</small>
-              </span>
+              </button>
             ))}
           </div>
         )}
@@ -262,7 +281,7 @@ export function App() {
       <main>
         {!scheduleReady && !loadError && <p class="empty">Loading schedule…</p>}
         {scheduleReady && day && (
-          <DayGrid schedule={scheduleReady} day={day} favs={favs} friendPicks={friendPicks} filter={filter} onToggle={toggle} onOpen={setOpenTalk} />
+          <DayGrid schedule={scheduleReady} day={day} favs={favs} friendPicks={friendPicks} filter={filter} onlyFriend={shownFriend} onToggle={toggle} onOpen={setOpenTalk} />
         )}
       </main>
 

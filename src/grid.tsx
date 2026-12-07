@@ -61,11 +61,12 @@ interface GridProps {
   favs: Set<string>;
   friendPicks: Map<string, Friend[]>;
   filter: Filter;
+  onlyFriend: string | null;
   onToggle: (guid: string) => void;
   onOpen: (talk: Talk) => void;
 }
 
-export function DayGrid({ schedule, day, favs, friendPicks, filter, onToggle, onOpen }: GridProps) {
+export function DayGrid({ schedule, day, favs, friendPicks, filter, onlyFriend, onToggle, onOpen }: GridProps) {
   if (!day.talks.length) return <p class="empty">No events on this day.</p>;
 
   const fmt = timeFormatter(schedule.timeZone);
@@ -104,7 +105,9 @@ export function DayGrid({ schedule, day, favs, friendPicks, filter, onToggle, on
         {day.talks.map((talk) => {
           const mine = favs.has(talk.guid);
           const friends = friendPicks.get(talk.guid) ?? [];
-          const match = filter === 'all' || (filter === 'mine' && mine) || (filter === 'friends' && friends.length > 0);
+          const match = onlyFriend
+            ? friends.some((f) => f.userId === onlyFriend)
+            : filter === 'all' || (filter === 'mine' && mine) || (filter === 'friends' && friends.length > 0);
           return (
             <article
               class={`talk${mine ? ' mine' : ''}${match ? '' : ' dim'}`}
